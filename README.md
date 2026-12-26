@@ -123,4 +123,4 @@ Every screen, rule, proof list and sample case: see [FULL-GUIDE.md](FULL-GUIDE.m
 
 How I got here, and what I changed along the way: see [JOURNEY.md](JOURNEY.md).
 
-The prompts I gave Claude Code: see [PROMPTS.md](PROMPTS.md).
+
