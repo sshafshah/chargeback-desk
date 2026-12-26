@@ -1,0 +1,480 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tests - Chargeback Desk</title>
+<style>
+  body { font: 17px/1.5 system-ui, sans-serif; margin: 0 auto; padding: 24px 16px 64px; max-width: 960px; color: #14262f; background: #f3f6f7; }
+  #summary { font-size: 28px; font-weight: 700; padding: 16px 20px; border-radius: 10px; color: #fff; background: #1d6b45; }
+  #summary.bad { background: #a02b22; }
+  h2 { margin: 32px 0 8px; font-size: 20px; }
+  ul { list-style: none; margin: 0; padding: 0; background: #fff; border: 1px solid #cfd9dd; border-radius: 10px; }
+  li { display: flex; gap: 14px; padding: 9px 16px; border-top: 1px solid #e4eaed; }
+  li:first-child { border-top: 0; }
+  b { flex: 0 0 48px; color: #1d6b45; }
+  li.fail b { color: #a02b22; }
+  li.fail { background: #fdeeec; }
+  small { display: block; overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<h1>Tests for Chargeback Desk</h1>
+<p>These check the rules in rules.js. They use sample data only and do not change your saved demo.</p>
+<div id="summary" role="status">Running...</div>
+<div id="out"></div>
+
+<script src="data.js"></script>
+<script src="rules.js"></script>
+<script>
+var results = [];
+(function () {
+  'use strict';
+  var BASE = Rules.dayString(new Date());
+  var NOW = Rules.parse(BASE + 'T09:00');
+  var group = '';
+  function section(name) { group = name; }
+  function test(name, fn) {
+    var error = '';
+    try { fn(); } catch (e) { error = e.message; }
+    results.push({ group: group, name: name, error: error });
+  }
+  function same(got, want, what) {
+    if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error((what || 'Value') + ': expected ' + JSON.stringify(want) + ' but got ' + JSON.stringify(got));
+  }
+  function yes(v, what) { if (!v) throw new Error(what); }
+  function sample(n) { return Data.sampleCases(BASE)[n - 1]; }
+  function decide(c, now) { return Rules.decide(c, now || NOW); }
+  // Answers get "refunded: no" unless the test says something else
+  function change(c, o) { Object.keys(o).forEach(function (k) { c[k] = k === 'answers' ? Object.assign({ refunded: 'no' }, o[k]) : o[k]; }); return c; }
+  function has(list, word, what) { yes(JSON.stringify(list).indexOf(word) !== -1, (what || 'List') + ' should mention "' + word + '": ' + JSON.stringify(list)); }
+  function fields(c) { return Rules.problems(c, NOW).map(function (p) { return p.field; }); }
+  function edit(c, from, to) { c.replyBase = Rules.draftReply(c); c.reply = c.replyBase.split(from).join(to); return c; }
+  function refund(amount) { return { refunded: 'yes', refundDate: Data.day(BASE, -5), refundAmount: amount }; }
+  function respond(c, type) {
+    c.support = { resent: false, help: null, response: { type: type, note: 'Note', facts: Rules.factsKey(c), replyText: Rules.currentReply(c) } };
+    return c;
+  }
+  function dueInHours(h) {
+    var d = new Date(NOW.getTime() + h * 3600000);
+    function p(n) { return (n < 10 ? '0' : '') + n; }
+    return Rules.dayString(d) + 'T' + p(d.getHours()) + ':' + p(d.getMinutes());
+  }
+
+  section('The 9 sample cases');
+  test('1. Sarah Collins: CHALLENGE, Strong, 6 days left', function () {
+    var d = decide(sample(1)); same(d.answer, 'FIGHT'); same(d.strength, 'Strong'); same(d.time.days, 6);
+  });
+  test('2. Daniel Price: AGREE, not in support', function () {
+    var d = decide(sample(2)); same(d.answer, 'ACCEPT'); same(d.withSupport, false);
+  });
+  test('3. Priya Nair: FIND PROOF FIRST, in support', function () {
+    var d = decide(sample(3)); same(d.answer, 'GET_PROOF'); same(d.withSupport, true); same(d.priority, 'difficult'); same(d.strength, 'Weak');
+  });
+  test('4. Luis Ortega: AGREE', function () { same(decide(sample(4)).answer, 'ACCEPT'); });
+  test('5. Hannah Brooks: CHALLENGE, urgent, top of the support list', function () {
+    var d = decide(sample(5)); same(d.answer, 'FIGHT'); same(d.priority, 'urgent'); same(d.time.text, '1 day left');
+    same(Rules.supportQueue(Data.sampleCases(BASE), NOW)[0].c.renter, 'Hannah Brooks');
+  });
+  test('6. Marcus Lee: ASK 1NOW SUPPORT', function () {
+    var d = decide(sample(6)); same(d.answer, 'ASK_SUPPORT'); same(d.withSupport, true);
+  });
+  test('7. Grace Kim: waiting for the bank', function () {
+    var d = decide(sample(7)); same(d.answer, 'WAITING'); same(d.withSupport, false);
+  });
+  test('8. Tyler Dunn: DEADLINE MISSED', function () {
+    var d = decide(sample(8)); same(d.answer, 'MISSED'); same(d.closed, true); same(d.withSupport, false);
+  });
+  test('9. Nina Shah: CHALLENGE, Strong (refund receipt is enough)', function () {
+    var d = decide(sample(9)); same(d.answer, 'FIGHT'); same(d.strength, 'Strong'); same(d.rule, 5);
+  });
+
+  section('The 2 extra sample cases');
+  test('10. Omar Reed: CHALLENGE, small amount, reported problem is not hidden', function () {
+    var c = sample(10), d = decide(c); same(d.answer, 'FIGHT'); yes(Rules.feeWarning(c), 'No fee warning');
+    has(Rules.draftReply(c), 'The renter reported a problem during the trip.', 'Reply');
+  });
+  test('11. Elena Ruiz: ASK 1NOW SUPPORT, part refund', function () {
+    var d = decide(sample(11)); same(d.answer, 'ASK_SUPPORT'); same(d.why[0].topic, 'part_refund');
+  });
+
+  section('Time');
+  test('Exactly 2 days left is urgent', function () {
+    var d = decide(change(sample(1), { deadline: dueInHours(48) })); same(d.priority, 'urgent'); same(d.withSupport, true);
+  });
+  test('3 days left is not urgent', function () {
+    same(decide(change(sample(1), { deadline: Data.day(BASE, 3) + 'T17:00' })).priority, 'normal');
+  });
+  test('Exactly 24 hours left: Mike still waits for support', function () {
+    var d = decide(change(sample(1), { deadline: dueInHours(24) })); same(d.send.ok, false); same(d.priority, 'urgent');
+  });
+  test('Just under 24 hours: Mike can send it, with a warning', function () {
+    var d = decide(change(sample(1), { deadline: dueInHours(23.75) })); same(d.send.ok, true); same(d.send.unchecked, true);
+  });
+  test('Under 24 hours also works when key proof is missing', function () {
+    var d = decide(change(sample(3), { deadline: dueInHours(5) })); same(d.answer, 'GET_PROOF'); same(d.send.ok, true); same(d.send.unchecked, true);
+  });
+  test('At the exact deadline it is too late', function () {
+    same(decide(change(sample(1), { deadline: dueInHours(0) })).answer, 'MISSED');
+  });
+  test('Deadline passed but the reply was sent: waiting, not lost', function () {
+    same(decide(change(sample(8), { status: 'sent', sentAt: Data.day(BASE, -3) + 'T09:00' })).answer, 'WAITING');
+  });
+
+  section('Missing or wrong details');
+  [['blank', ''], ['zero', 0], ['negative', -50], ['not a number', 'abc']].forEach(function (x) {
+    test('Amount is ' + x[0] + ': asks to fix it, gives no answer', function () {
+      var d = decide(change(sample(1), { amount: x[1] })); same(d.answer, 'FIX_DETAILS'); same(d.send.ok, false);
+      same(Rules.problems(change(sample(1), { amount: x[1] }), NOW)[0].field, 'amount');
+    });
+  });
+  test('Amount typed as "$1,200.50" is understood', function () { same(Rules.toAmount('$1,200.50'), 1200.5); });
+  test('Missing deadline: asks to fix it', function () {
+    var c = change(sample(1), { deadline: '' }); same(decide(c).answer, 'FIX_DETAILS'); same(Rules.problems(c, NOW)[0].field, 'deadline');
+  });
+  test('Deadline before the payment date: asks to fix it, does not say Deadline missed', function () {
+    var c = change(sample(1), { deadline: Data.day(BASE, -40) + 'T17:00' }); same(decide(c).answer, 'FIX_DETAILS'); same(Rules.problems(c, NOW)[0].field, 'deadline');
+  });
+  test('A follow-up question left blank: asks to fix it', function () { same(decide(change(sample(1), { answers: {} })).answer, 'FIX_DETAILS'); });
+  test('Refund question left blank: asks to fix it, for every claim', function () {
+    Object.keys(Data.CLAIMS).filter(function (k) { return k !== 'not_sure'; }).forEach(function (k) {
+      var c = sample(1); c.claim = k; c.answers = {}; yes(fields(c).indexOf('refunded') !== -1, k + ' does not ask about a refund');
+    });
+  });
+  test('Refund bigger than the payment: asks to fix it', function () {
+    var c = change(sample(1), { answers: Object.assign({ nameMatch: 'yes' }, refund(700)) }); same(fields(c), ['refundAmount']); same(decide(c).answer, 'FIX_DETAILS');
+  });
+  test('Renter got the car, but the trip has not started: asks to fix it', function () {
+    var c = change(sample(3), { tripStart: Data.day(BASE, 5), tripEnd: Data.day(BASE, 7) }); same(fields(c), ['tripStart']); same(decide(c).answer, 'FIX_DETAILS');
+  });
+  test('Cancelled before the payment date: asks to fix it', function () {
+    var c = sample(4); c.answers.cancelDate = Data.day(BASE, -30); same(fields(c), ['cancelDate']); same(decide(c).answer, 'FIX_DETAILS');
+  });
+  test('Past deadline: asks "Is this date right?"', function () {
+    var x = Rules.doubleChecks(change(sample(1), { deadline: Data.day(BASE, -2) + 'T17:00' }), [], NOW); same(x.length, 1); same(x[0].kind, 'date');
+  });
+  test('Deadline more than 60 days away: asks to check it. 60 days or less is fine', function () {
+    same(Rules.doubleChecks(change(sample(1), { deadline: Data.day(BASE, 61) + 'T17:00' }), [], NOW).length, 1);
+    same(Rules.doubleChecks(change(sample(1), { deadline: Data.day(BASE, 60) + 'T09:00' }), [], NOW).length, 0);
+  });
+  test('Same booking already open: warns. A closed case does not warn', function () {
+    var c = change(sample(1), { id: 'new', booking: ' bk-1055 ' }), other = sample(2);
+    same(Rules.doubleChecks(c, [other], NOW)[0].kind, 'booking'); other.status = 'accepted'; same(Rules.doubleChecks(c, [other], NOW).length, 0);
+  });
+
+  section('New in version 3: checking what is typed');
+  function amountErrors(v) { return Rules.problems(change(sample(1), { amount: v }), NOW).filter(function (p) { return p.field === 'amount'; }).map(function (p) { return p.msg; }); }
+  test('Amount over $100,000: "This amount looks too high. Please check it."', function () {
+    ['100000.01', '100,001', 5000000, '99999999999999999999'].forEach(function (v) {
+      same(amountErrors(v), ['This amount looks too high. Please check it.'], v); same(decide(change(sample(1), { amount: v })).answer, 'FIX_DETAILS');
+    });
+  });
+  test('Exactly $100,000 is allowed', function () { same(amountErrors('100,000'), []); same(amountErrors('$100,000.00'), []); });
+  test('Negative amounts are refused, in every way of typing them', function () {
+    [-50, '-50', '-$50', '-0.01', '$-50', '(50)'].forEach(function (v) { same(amountErrors(v).length, 1, v); same(decide(change(sample(1), { amount: v })).answer, 'FIX_DETAILS'); });
+    same(amountErrors('-50'), ['The amount must be more than $0.']);
+  });
+  test('Negative, zero, blank or lettered refund: asks to fix it', function () {
+    ['-20', '0', '', '   ', 'abc', '10.555'].forEach(function (v) { same(fields(change(sample(9), { answers: { cancelledInTime: 'yes', refunded: 'yes', refundDate: Data.day(BASE, -5), refundAmount: v } })), ['refundAmount'], v); });
+  });
+  test('Spaces only, letters, symbols, code and too many decimals: asks to fix the amount', function () {
+    ['   ', 'abc', '12abc', '1e5', '10.555', '5.', '.', '$', '<b>5</b>', '1 000', '--5', 'Infinity', 'NaN'].forEach(function (v) { same(amountErrors(v).length, 1, v); });
+  });
+  test('"600,50" is a mistake, and is never read as $60,050', function () { yes(isNaN(Rules.toAmount('600,50')), 'Read as a number'); same(Rules.toAmount('$1,600.50'), 1600.5); same(Rules.toAmount(' 600 '), 600); });
+  test('Name with spaces only: asks to add it', function () { same(fields(change(sample(1), { renter: '   ' })), ['renter']); });
+  test('Dates that are not real, or in the wrong century: asks to fix them', function () {
+    same(fields(change(sample(1), { paymentDate: '2026-02-31' })), ['paymentDate']);
+    ['0026-01-01', '1999-01-01'].forEach(function (v) { same(fields(change(sample(1), { paymentDate: v })), ['paymentDate'], v); });
+    same(fields(change(sample(1), { deadline: '9999-12-31T17:00' })), ['deadline']);
+    same(fields(change(sample(1), { tripStart: '0202-01-01' })), ['tripStart']);
+  });
+  test('Trip ends before it starts: asks to fix it', function () { same(fields(change(sample(1), { tripEnd: Data.day(BASE, -40) })), ['tripEnd']); });
+  test('Files: pictures and PDFs are fine. Wrong type, empty or over 20 MB is refused', function () {
+    function f(name, type, size) { return Rules.fileProblem({ name: name, type: type, size: size }); }
+    same(f('a.jpg', 'image/jpeg', 5000), ''); same(f('a.pdf', 'application/pdf', 5000), ''); same(f('a.HEIC', '', 5000), '');
+    has(f('a.docx', 'application/msword', 5000), 'Use a picture or a PDF'); has(f('fake.pdf', 'text/plain', 5000), 'Use a picture or a PDF');
+    has(f('a.jpg', 'image/jpeg', 0), 'empty'); has(f('a.jpg', 'image/jpeg', 21 * 1024 * 1024), 'too big'); same(f('a.jpg', 'image/jpeg', 20 * 1024 * 1024), '');
+  });
+  test('The example case is clearly an example, has no mistakes, and says FIND PROOF FIRST', function () {
+    [BASE, Data.day(BASE, 30)].forEach(function (b) {
+      var t = Rules.parse(b + 'T09:00'), c = Object.assign(sample(1), { proof: {} }, Data.exampleCase(b, 1));
+      yes(/example/i.test(c.renter), c.renter); same(Rules.problems(c, t), []); same(Rules.doubleChecks(c, [], t), []); same(decide(c, t).answer, 'GET_PROOF');
+    });
+  });
+
+  section('New in version 3: the dashboard and the support table');
+  function names(rows) { return rows.map(function (x) { return x.c.id; }); }
+  function list(o, cases) { return names(Rules.listCases(cases || Data.sampleCases(BASE), NOW, o)); }
+  test('Totals are added up from the cases: $4,360 in open cases, 1 urgent, $0 recovered', function () {
+    same(Rules.totals(Data.sampleCases(BASE), NOW), { money: 4360, urgent: 1, recovered: 0, open: 9, waiting: 1, closed: 1, all: 11 });
+  });
+  test('When Grace wins, $400 moves to money recovered', function () {
+    var all = Data.sampleCases(BASE); change(all[6], { status: 'won', recovered: 400 }); var t = Rules.totals(all, NOW);
+    same([t.money, t.recovered, t.waiting, t.closed], [3960, 400, 0, 2]);
+  });
+  test('Totals with no cases are all zero', function () { same(Rules.totals([], NOW), { money: 0, urgent: 0, recovered: 0, open: 0, waiting: 0, closed: 0, all: 0 }); });
+  test('The table starts with the most urgent case', function () {
+    same(list({ view: 'open', sort: 'time' }), ['c5', 'c3', 'c1', 'c6', 'c9', 'c2', 'c4', 'c11', 'c10']); same(Rules.firstCase(Data.sampleCases(BASE), NOW).c.id, 'c5'); same(Rules.firstCase([], NOW), null);
+  });
+  test('"All cases" by time: open first, then waiting, then closed', function () { var a = list({ view: 'all', sort: 'time' }); same(a.slice(-2), ['c7', 'c8']); same(a[0], 'c5'); });
+  test('Sort by amount and by name, both ways', function () {
+    same(list({ view: 'open', sort: 'amount', down: true })[0], 'c5'); same(list({ view: 'open', sort: 'amount' })[0], 'c10');
+    same(list({ view: 'open', sort: 'renter' })[0], 'c2'); same(list({ view: 'open', sort: 'renter', down: true })[0], 'c1');
+  });
+  test('Filters work alone and together', function () {
+    same(list({ view: 'waiting' }), ['c7']); same(list({ view: 'closed' }), ['c8']); same(list({ view: 'open', advice: 'ACCEPT' }), ['c2', 'c4']);
+    same(list({ view: 'open', who: 'operator' }), ['c3', 'c2', 'c4', 'c10']); same(list({ view: 'open', advice: 'FIGHT', who: 'operator' }), ['c10']);
+  });
+  test('Search finds names and booking numbers, ignores capitals and spaces, and can find nothing', function () {
+    same(list({ view: 'all', search: '  PRIYA ' }), ['c3']); same(list({ view: 'all', search: 'bk-1055' }), ['c2']); same(list({ view: 'all', search: 'zzz' }), []); same(list({ view: 'all', search: '.*(' }), []);
+  });
+  test('Support table: same order as the support list, with filters, search and sorting', function () {
+    var all = Data.sampleCases(BASE); function s(o) { return names(Rules.listSupport(all, NOW, o)); }
+    same(s({}), names(Rules.supportQueue(all, NOW))); same(s({ kind: 'urgent' }), ['c5']); same(s({ kind: 'normal' }), ['c1', 'c9']);
+    same(s({ search: 'marcus' }), ['c6']); same(s({ sort: 'amount', down: true })[0], 'c5');
+  });
+  test('Every case has a short next step for the table', function () {
+    Data.sampleCases(BASE).forEach(function (c) { var n = Rules.nextStep(c, NOW); yes(n.brief && n.brief.length < 30, c.renter + ': ' + n.brief); });
+  });
+  test('The 4 steps of a case show what is done', function () {
+    function done(c) { return Rules.steps(c, NOW).map(function (s) { return s.done; }); }
+    same(done(sample(1)), [true, true, false, false]); same(done(sample(3)), [true, false, false, false]);
+    same(done(sample(7)), [true, true, true, false]); same(done(change(sample(7), { status: 'won', recovered: 400 })), [true, true, true, true]);
+    same(done(change(sample(1), { amount: '' }))[0], false);
+  });
+
+  section('Every claim with no proof');
+  [['not_me', { nameMatch: 'yes' }], ['no_car', { gotCar: 'yes' }], ['cancelled', { cancelledInTime: 'no' }],
+   ['cancelled', Object.assign({ cancelledInTime: 'yes' }, refund(600))],
+   ['not_described', { reportedDuring: 'no', agreedProblem: 'no' }], ['twice', { sameThing: 'no' }], ['damage', { sentBill: 'yes' }]
+  ].forEach(function (x) {
+    test(Data.CLAIMS[x[0]].label + (x[1].refunded === 'yes' ? ' (already refunded)' : '') + ': FIND PROOF FIRST, Weak', function () {
+      var d = decide(change(sample(1), { claim: x[0], answers: x[1], proof: {} }));
+      same(d.answer, 'GET_PROOF'); same(d.strength, 'Weak'); same(d.withSupport, true); same(d.send.ok, false);
+    });
+  });
+  test('Not sure: find the reason first', function () {
+    var d = decide(change(sample(1), { claim: 'not_sure', answers: {}, proof: {} })); same(d.answer, 'FIND_REASON'); same(d.strength, null);
+  });
+
+  section('Other rules');
+  test('Renter never got the car: AGREE', function () { same(decide(change(sample(3), { answers: { gotCar: 'no' } })).answer, 'ACCEPT'); });
+  test('Cardholder name unknown: ASK 1NOW SUPPORT', function () { same(decide(change(sample(1), { answers: { nameMatch: 'unknown' } })).answer, 'ASK_SUPPORT'); });
+  test('Mike agreed there was a problem: ASK 1NOW SUPPORT', function () {
+    same(decide(change(sample(1), { claim: 'not_described', answers: { reportedDuring: 'yes', agreedProblem: 'yes' } })).answer, 'ASK_SUPPORT');
+  });
+  var CLAIM_ANSWERS = { not_me: { nameMatch: 'yes' }, no_car: { gotCar: 'no' }, cancelled: { cancelledInTime: 'yes' },
+    not_described: { reportedDuring: 'no', agreedProblem: 'no' }, twice: { sameThing: 'yes' }, damage: { sentBill: 'yes' } };
+  Object.keys(CLAIM_ANSWERS).forEach(function (k) {
+    test('Refund check, ' + Data.CLAIMS[k].label + ': full with receipt = CHALLENGE, no receipt = FIND PROOF FIRST, part = ASK 1NOW SUPPORT', function () {
+      function c(r, proof) { return change(sample(1), { claim: k, answers: Object.assign({}, CLAIM_ANSWERS[k], refund(r)), proof: proof }); }
+      var receipt = { refund_receipt: { have: true, files: [] } };
+      same(decide(c(600, receipt)).answer, 'FIGHT'); same(decide(c(600, receipt)).strength, 'Strong');
+      same(decide(c(600, {})).answer, 'GET_PROOF'); same(decide(c(100, receipt)).answer, 'ASK_SUPPORT');
+    });
+  });
+  test('Names typed differently: ASK 1NOW SUPPORT, even if Mike says they match', function () {
+    var c = change(sample(1), { cardholder: 'Bob Jones' }), d = decide(c); same(d.answer, 'ASK_SUPPORT'); same(d.strength, 'Needs a person to check');
+    yes(Rules.draftReply(c).indexOf('name matches') === -1, 'The reply says the names match');
+  });
+  test('Capitals, spaces, accents and middle names do not count as different', function () {
+    [['sarah  COLLINS', false], ['Sarah Jane Collins', false], ['SarahCollins', false], ['Sar\u00e1h Collins Jr.', false], ['', false], ['Sara Collins', true], ['Sarah Price', true]].forEach(function (x) {
+      same(Rules.namesDiffer({ renter: 'Sarah Collins', cardholder: x[0] }), x[1], x[0]);
+    });
+  });
+  test('Card name does not match: never shows Strong', function () { same(decide(sample(6)).strength, 'Needs a person to check'); });
+  test('AGREE never talks about a refund', function () {
+    [sample(2), sample(4), change(sample(3), { answers: { gotCar: 'no' } })].forEach(function (c) {
+      var d = decide(c), all = JSON.stringify([d.reasons, Rules.todo(c, NOW), Rules.nextStep(c, NOW), Rules.renterMessage(c, d)]);
+      c.status = 'accepted'; c.acceptedBecauseRight = true; all += JSON.stringify([decide(c).reasons, Rules.nextTime(c, NOW)]);
+      yes(!/refund/i.test(all), all);
+    });
+  });
+  test('Stripe steps use the real button names', function () {
+    has(Rules.todo(sample(2), NOW), 'Accept dispute'); has(Rules.todo(sample(1), NOW), 'Respond to dispute');
+  });
+  test('Fees: warns only under $100, and Square has its own words', function () {
+    yes(/\$15/.test(Rules.feeWarning(change(sample(1), { amount: 99 }))), 'No Stripe fee'); same(Rules.feeWarning(change(sample(1), { amount: 100 })), '');
+    var sq = Rules.feeWarning(change(sample(5), { amount: 50 })); yes(/no fee/.test(sq) && !/\$15/.test(sq), sq);
+    same(decide(change(sample(1), { amount: 8 })).answer, 'FIGHT', 'It is a warning, not a new answer');
+  });
+  test('All key proof and nothing else: Fair', function () {
+    var c = sample(1); delete c.proof.pickup_photos; delete c.proof.messages; delete c.proof.earlier_bookings;
+    same(decide(c).strength, 'Fair'); same(decide(c).answer, 'FIGHT');
+  });
+  test('Never got the car: mileage alone can replace pickup photos', function () {
+    var c = sample(3); c.proof.mileage = { have: true, files: [] }; same(decide(c).answer, 'FIGHT');
+  });
+
+  section('1Now support');
+  test('Queue has the right cases, in the right order', function () {
+    same(Rules.supportQueue(Data.sampleCases(BASE), NOW).map(function (x) { return x.c.id; }), ['c5', 'c3', 'c6', 'c11', 'c1', 'c9']);
+  });
+  test('A CHALLENGE reply cannot be sent before the check', function () { same(decide(sample(1)).send.ok, false); });
+  test('After approval, Mike can send and the case leaves the queue', function () {
+    var d = decide(respond(sample(1), 'approve')); same(d.send.ok, true); same(d.send.unchecked, false); same(d.withSupport, false);
+  });
+  test('If Mike edits an approved reply, support checks it again', function () {
+    var c = respond(sample(1), 'approve'); c.replyBase = Rules.draftReply(c); c.reply = c.replyBase + ' More.';
+    var d = decide(c); same(d.send.ok, false); same(d.withSupport, true);
+  });
+  test('Ask for changes: the case goes back to Mike', function () {
+    var c = respond(sample(1), 'changes'); same(decide(c).withSupport, false); same(decide(c).send.ok, false); same(Rules.nextStep(c, NOW).who, 'operator');
+    c.support.resent = true; same(decide(c).withSupport, true, 'After sending back');
+  });
+  test('Mike does nothing after any support answer: the case returns when 2 days are left', function () {
+    ['changes', 'advise_accept', 'advise_fight', 'approve'].forEach(function (type) {
+      var c = respond(change(sample(1), { deadline: Data.day(BASE, 3) + 'T17:00' }), type); same(decide(c).inQueue, false, type + ' with 3 days left');
+      var d = decide(c, Rules.addDays(NOW, 1)); same(d.inQueue, true, type + ' with 2 days left'); same(d.priority, 'urgent'); same(d.withSupport, false);
+      same(d.why[0].text, 'Waiting for the operator: contact him');
+      same(Rules.supportQueue([c], Rules.addDays(NOW, 1)).length, 1);
+    });
+  });
+  test('After Mike sends the reply, the case leaves the support list', function () {
+    var c = respond(change(sample(1), { deadline: dueInHours(30) }), 'approve'); c.status = 'sent'; c.sentAt = BASE + 'T09:00'; same(decide(c).inQueue, false);
+  });
+  test('Every reason has a "What to do" list and a note, with no blanks left in', function () {
+    var cases = Data.sampleCases(BASE).concat([change(sample(2), { wantsToFight: true }), change(sample(1), { claim: 'not_described', answers: { reportedDuring: 'yes', agreedProblem: 'yes' } })]);
+    var help = sample(1); help.support.help = { note: '' }; cases.push(help);
+    var seen = {};
+    cases.forEach(function (c) {
+      var d = decide(c); if (!d.inQueue) return;
+      var list = Rules.supportHelp(c, d); yes(list.length, c.renter + ' has no help');
+      list.forEach(function (h) { seen[h.topic] = 1; yes(h.steps.length && h.note, h.topic); yes(!/[{}]|undefined|null/.test(JSON.stringify([h.steps, h.note])), h.note); });
+    });
+    same(Object.keys(seen).sort(), Object.keys(Data.SUPPORT_HELP).sort());
+  });
+  test('Support can see if no files were uploaded', function () {
+    var c = sample(1); same(Rules.hasFiles(c), false); c.proof.agreement.files.push({ name: 'a.pdf', data: null }); same(Rules.hasFiles(c), true);
+  });
+  test('Advise agreeing: Mike sees AGREE', function () { same(decide(respond(sample(6), 'advise_accept')).answer, 'ACCEPT'); });
+  test('Advise challenging anyway: Mike sees CHALLENGE and can send', function () {
+    var d = decide(respond(sample(3), 'advise_fight')); same(d.answer, 'FIGHT'); same(d.send.ok, true);
+  });
+  test('Advised to challenge, reply edited, then approved: the answer stays CHALLENGE', function () {
+    var c = respond(sample(6), 'advise_fight'); same(decide(c).send.ok, false, 'Gap blocks sending');
+    c.replyBase = Rules.draftReply(c); c.reply = c.replyBase.replace(/\[ADD THIS[^\]]*\]/, 'The card belongs to the renter\'s wife.');
+    same(decide(c).withSupport, true, 'Goes back for a check'); c.support.response.type = 'approve'; c.support.response.replyText = c.reply;
+    same(decide(c).answer, 'FIGHT'); same(decide(c).send.ok, true);
+  });
+  test('Last day and support has not answered: Mike is told to decide', function () {
+    same(Rules.nextStep(change(sample(6), { deadline: dueInHours(5) }), NOW).who, 'operator');
+  });
+  test('Mike wants to challenge an AGREE: it goes to support', function () {
+    var d = decide(change(sample(2), { wantsToFight: true })); same(d.withSupport, true); same(d.send.ok, false);
+  });
+  test('Asking for help sends any open case to support', function () {
+    var c = sample(2); c.support.help = { note: 'Please help' }; same(decide(c).withSupport, true);
+  });
+
+  section('The reply to the bank');
+  // Every claim, every answer, and every mix of proof
+  var combos = [];
+  Object.keys(Data.QUESTIONS).filter(function (k) { return k !== 'not_sure'; }).forEach(function (claim) {
+    var sets = [{}];
+    Data.QUESTIONS[claim].filter(function (q) { return q.type === 'choice'; }).forEach(function (q) {
+      var next = [];
+      sets.forEach(function (s) { q.options.forEach(function (o) { var n = JSON.parse(JSON.stringify(s)); n[q.id] = o[0]; next.push(n); }); });
+      sets = next;
+    });
+    sets.forEach(function (a) {
+      // A refund is tested twice: all of the money, and only part of it
+      if (a.refunded === 'yes' && !a.refundAmount) { Object.assign(a, refund(600)); sets.push(Object.assign({}, a, { refundAmount: 100 })); }
+    });
+    sets.forEach(function (a) {
+      var c = change(sample(1), { claim: claim, answers: a, proof: {} });
+      var plan = Rules.proofPlan(c), ids = [].concat.apply([], plan.key).concat(plan.helpful);
+      for (var m = 0; m < Math.pow(2, ids.length); m++) {
+        var copy = JSON.parse(JSON.stringify(c));
+        Object.keys(Data.PROOF).forEach(function (id) { copy.proof[id] = { have: false, files: [] }; });
+        ids.forEach(function (id, i) { copy.proof[id].have = !!(m & (1 << i)); });
+        combos.push(copy);
+      }
+    });
+  });
+  test('Never lists proof marked Missing (' + combos.length + ' combinations)', function () {
+    combos.forEach(function (c) {
+      var text = Rules.draftReply(c);
+      Object.keys(Data.PROOF).forEach(function (id) {
+        var there = text.indexOf(Data.PROOF[id].reply) !== -1;
+        if (there && !Rules.has(c, id)) throw new Error(c.claim + ' mentions missing proof: ' + id);
+      });
+    });
+  });
+  test('Lists all the proof marked Have it (' + combos.length + ' combinations)', function () {
+    combos.forEach(function (c) {
+      Rules.proofList(c).forEach(function (id) { yes(Rules.draftReply(c).indexOf(Data.PROOF[id].reply) !== -1, c.claim + ' leaves out ' + id); });
+    });
+  });
+  test('Always under 200 words (' + combos.length + ' combinations)', function () {
+    combos.forEach(function (c) { var n = Rules.countWords(Rules.draftReply(c)); yes(n < 200, c.claim + ' has ' + n + ' words'); });
+  });
+  test('A missing fact shows [ADD THIS] and blocks sending', function () {
+    var c = respond(change(sample(1), { booking: '' }), 'approve');
+    yes(Rules.draftReply(c).indexOf('[ADD THIS: booking number]') !== -1, 'No [ADD THIS] found'); same(decide(c).send.ok, false);
+  });
+  test('Edited amount, booking number or renter name: a clear warning', function () {
+    has(Rules.replyChecks(edit(sample(1), '$600', '$6,000')), '$6,000'); has(Rules.replyChecks(edit(sample(1), '$600', '')), '$600');
+    has(Rules.replyChecks(edit(sample(1), 'BK-1042', 'BK-1024')), 'BK-1024'); has(Rules.replyChecks(edit(sample(1), 'Sarah Collins', 'Sara Colins')), 'renter name');
+  });
+  test('A harmless edit, or no edit, gives no warning', function () {
+    same(Rules.replyChecks(sample(1)), []); same(Rules.replyChecks(edit(sample(1), 'Thank you.', 'Thank you for your time.')), []);
+  });
+  test('A reported problem, or a bill not sent first, is in the reply and must be explained', function () {
+    [[{ claim: 'not_described', answers: { reportedDuring: 'yes', agreedProblem: 'no' } }, 'The renter reported a problem during the trip.'],
+     [{ claim: 'damage', answers: { sentBill: 'no', damageNote: 'Dent' } }, 'I did not send the bill and photos before charging.']].forEach(function (x) {
+      var c = change(sample(1), x[0]); has(Rules.draftReply(c), x[1], 'Reply'); yes(decide(c).gaps > 0, 'No [ADD THIS] to explain it');
+      same(Rules.warnings(c).length, 1); same(Rules.warnings(c, true).length, 1); has(Rules.replyChecks(edit(c, x[1], '')), 'honestly', 'Warning');
+    });
+  });
+  test('The reply never says the names match when they do not', function () {
+    ['no', 'unknown', 'yes'].forEach(function (m) { yes(!/name matches/.test(Rules.draftReply(change(sample(6), { answers: { nameMatch: m } }))), m); });
+  });
+  test('Events are in date order', function () {
+    var dates = Rules.timeline(sample(9)).map(function (e) { return e.date; }); same(dates, dates.slice().sort());
+  });
+  test('Edited reply, then proof removed: sending is blocked until Mike checks it', function () {
+    var c = change(sample(1), { deadline: dueInHours(5) }); c.replyBase = Rules.draftReply(c); c.reply = c.replyBase + ' More.';
+    same(decide(c).send.ok, true); c.proof.messages.have = false; same(decide(c).send.ok, false);
+  });
+
+  section('Closing a case');
+  test('Won: shows the money that came back', function () {
+    same(decide(change(sample(1), { status: 'won', recovered: 600 })).reasons[0], 'You got back $600 of $600.');
+  });
+  test('Lost: shows the money that was not recovered', function () {
+    same(decide(change(sample(1), { status: 'lost' })).reasons[0], 'The bank decided for the renter. $600 was not recovered.');
+  });
+  test('Every case can give 1 or 2 tips for next time', function () {
+    ['won', 'lost', 'accepted'].forEach(function (s) {
+      Data.sampleCases(BASE).forEach(function (c) { c.status = s; c.recovered = c.amount; var n = Rules.nextTime(c, NOW).length; yes(n === 1 || n === 2, c.renter + ' has ' + n); });
+    });
+  });
+  test('Every open case says who does each step and by when', function () {
+    Data.sampleCases(BASE).forEach(function (c) {
+      Rules.todo(c, NOW).forEach(function (t) { yes(t.who && t.by && t.text, c.renter + ' has a step without who or when'); });
+    });
+  });
+})();
+
+if (typeof document !== 'undefined') {
+  var failed = results.filter(function (r) { return r.error; }).length;
+  var s = document.getElementById('summary');
+  s.textContent = failed ? failed + ' of ' + results.length + ' tests FAILED' : 'All ' + results.length + ' tests PASS';
+  s.className = failed ? 'bad' : '';
+  var out = document.getElementById('out'), last = '', list = null;
+  results.forEach(function (r) {
+    if (r.group !== last) {
+      last = r.group;
+      var h = document.createElement('h2'); h.textContent = r.group; out.appendChild(h);
+      list = document.createElement('ul'); out.appendChild(list);
+    }
+    var li = document.createElement('li'), b = document.createElement('b'), span = document.createElement('span');
+    b.textContent = r.error ? 'FAIL' : 'PASS'; span.textContent = r.name;
+    if (r.error) { li.className = 'fail'; var sm = document.createElement('small'); sm.textContent = r.error; span.appendChild(sm); }
+    li.appendChild(b); li.appendChild(span); list.appendChild(li);
+  });
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chargeback Desk</title>
+<meta name="claude:search" content="A prototype tool for car rental operators who get a chargeback, also called a payment dispute. It says whether to challenge the claim or agree with the renter, what proof is needed, and by when. It also has a support view with a review list. Sample data only.">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<a class="skip" href="#main" data-act="skip">Skip to the main content</a>
+
+<header class="top">
+  <div class="wrap top-row">
+    <a class="brand" href="#/">Chargeback Desk</a>
+    <nav aria-label="Main menu" id="nav"></nav>
+  </div>
+</header>
+
+<div class="notice-bar">
+  <div class="wrap"><span>Unofficial prototype. Sample data. Nothing is sent to a bank.</span> <span id="viewer"></span></div>
+</div>
+
+<div class="wrap">
+  <div id="storage-warning" role="alert"></div>
+  <div id="flash" role="status"></div>
+  <main id="main" tabindex="-1">
+    <noscript>This page needs JavaScript. Please turn it on in your browser.</noscript>
+  </main>
+</div>
+
+<footer class="demo" aria-label="Demo controls">
+  <div class="wrap demo-row" id="demo"></div>
+</footer>
+
+<dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+<div id="tip" role="status" hidden></div>
+
+<script src="data.js"></script>
+<script src="rules.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
